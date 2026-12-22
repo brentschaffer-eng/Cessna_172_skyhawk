@@ -1,20 +1,13 @@
-import { Suspense, memo, useState, useEffect, useLayoutEffect, useMemo, useRef } from 'react'
+import { Suspense, memo, useEffect, useLayoutEffect, useMemo, useRef } from 'react'
 import { Canvas, useFrame, useThree } from '@react-three/fiber'
 import { ContactShadows, Environment, Lightformer, OrbitControls } from '@react-three/drei'
 import { Aircraft } from './Aircraft.jsx'
-import { TextureLoader, SRGBColorSpace, DoubleSide, PlaneGeometry } from 'three'
+import { SatelliteGround } from '../../map/SatelliteGround.js'
 
 const SKY_COLOR = '#6ba3ff'
 const UNITS_PER_NM = 400
 // Wheel contact height: the model's tyres touch y = -1.25, and Aircraft lifts it by 0.35.
 const AIRCRAFT_GROUND_Y = -0.9
-const MAX_ZOOM = 16
-const MIN_ZOOM = 3
-// Each layer is a (2 * TILE_RADIUS + 1)^2 grid; the aircraft can sit anywhere in the
-// center tile, so TILE_RADIUS whole tiles is the guaranteed coverage in every direction.
-const TILE_RADIUS = 3
-// The detailed layer is this many zoom levels sharper than the horizon layer.
-const NEAR_LAYER_ZOOM_STEPS = 3
 // Extra distance for the orbit camera, which can sit up to 50 units from the aircraft.
 const CAMERA_MARGIN = 50
 // Calgary, used when no airport position is passed in.
@@ -40,169 +33,46 @@ function readPose(simRef, origin) {
   }
 }
 
-// Visibility grows with height so the ground stays in view all the way to the horizon;
-// at ground level these match the original 20/150 haze.
-const fogNearAt = (height) => 20 + 3 * height
-const fogFarAt = (height) => 150 + 20 * height
+// Visibility grows with height so the ground stays in view all the way to the horizon. On the
+// runway it is about 1.5 nm, enough to see the far end through light haze.
+const fogNearAt = (height) => 80 + 6 * height
+const fogFarAt = (height) => 600 + 20 * height
 
-// Every tile is the same flat square, scaled to size, so they can share one geometry.
-const TILE_GEOMETRY = new PlaneGeometry(1, 1)
-
-function MapTile({ tx, ty, z, dx, dy, size, renderOrder }) {
-  const [texture, setTexture] = useState(null)
-  const [error, setError] = useState(false)
+/** Satellite imagery under the aircraft, kept sharp for wherever the camera is looking from. */
+function SatelliteMap({ simRef, origin }) {
+  const groupRef = useRef()
+  const groundRef = useRef(null)
+  const gl = useThree((state) => state.gl)
 
   useEffect(() => {
-    const url = `https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/${z}/${ty}/${tx}`
-    const loader = new TextureLoader()
-    loader.setCrossOrigin('anonymous')
-    let loaded = null
-    let cancelled = false
-    loader.load(
-      url,
-      (tex) => {
-        if (cancelled) {
-          tex.dispose()
-          return
-        }
-        tex.colorSpace = SRGBColorSpace
-        tex.anisotropy = 8
-        tex.needsUpdate = true
-        loaded = tex
-        setTexture(tex)
-      },
-      undefined,
-      (err) => {
-        if (cancelled) return
-        console.error('Failed to load tile:', url, err)
-        setError(true)
-      }
-    )
+    const ground = new SatelliteGround({
+      unitsPerNm: UNITS_PER_NM,
+      anisotropy: gl.capabilities.getMaxAnisotropy(),
+    })
+    const group = groupRef.current
+    group.add(ground.object)
+    groundRef.current = ground
     return () => {
-      cancelled = true
-      loaded?.dispose()
+      groundRef.current = null
+      group.remove(ground.object)
+      ground.dispose()
     }
-  }, [tx, ty, z])
+  }, [gl, origin])
 
-  return (
-    <mesh
-      geometry={TILE_GEOMETRY}
-      position={[dx * size + size / 2, -dy * size - size / 2, 0]}
-      scale={[size, size, 1]}
-      renderOrder={renderOrder}
-    >
-      <meshBasicMaterial
-        key={texture ? 'tex' : 'notex'}
-        map={texture || null}
-        color={texture ? '#ffffff' : error ? '#aa3333' : '#3d5a3a'}
-        side={DoubleSide}
-        toneMapped={false}
-        // Layers share one plane; draw order (not depth) decides which shows on top.
-        depthWrite={false}
-      />
-    </mesh>
-  )
-}
-
-function tileSizeAt(z, lat) {
-  const tileWidthNm = (360 / Math.pow(2, z)) * 60 * Math.cos(lat * DEG)
-  return tileWidthNm * UNITS_PER_NM
-}
-
-/** Fractional slippy-map tile coordinates of a position at zoom `z` (Web Mercator). */
-function tileCoords(z, lat, lon) {
-  const scale = Math.pow(2, z)
-  const x = ((lon + 180) / 360) * scale
-  const y = ((1 - Math.log(Math.tan(lat * DEG) + 1 / Math.cos(lat * DEG)) / Math.PI) / 2) * scale
-  return { x, y }
-}
-
-// Picks the most detailed zoom whose tile grid still reaches `reach` units from the aircraft,
-// with a little hysteresis (relative to `current`) so the imagery doesn't flicker when
-// hovering near a boundary.
-function coverageZoom(current, reach, lat) {
-  const covers = (z, margin = 1) => TILE_RADIUS * tileSizeAt(z, lat) >= reach * margin
-  let z = current
-  while (z > MIN_ZOOM && !covers(z)) z--
-  while (z < MAX_ZOOM && covers(z + 1, 1.15)) z++
-  return z
-}
-
-/**
- * One zoom level of ground imagery. The grid slides under the aircraft every frame by moving
- * the group; React only re-renders when the aircraft crosses into a different centre tile.
- */
-function TileLayer({ z, simRef, origin, renderOrder }) {
-  const groupRef = useRef()
-  // The centre tile and the tile size it was laid out with; null until the first frame.
-  const [grid, setGrid] = useState(null)
-
-  useFrame(() => {
-    const pose = readPose(simRef, origin)
-    const exact = tileCoords(z, pose.lat, pose.lon)
-    const x = Math.floor(exact.x)
-    const y = Math.floor(exact.y)
-    if (!grid || grid.x !== x || grid.y !== y) {
-      setGrid({ x, y, size: tileSizeAt(z, pose.lat) })
-    }
-    // Correct even on the frame before a re-centre lands, because it is relative to `grid`.
-    if (grid) groupRef.current.position.set(-(exact.x - grid.x) * grid.size, (exact.y - grid.y) * grid.size, 0)
-  })
-
-  const tiles = []
-  if (grid) {
-    const scale = Math.pow(2, z)
-    for (let dx = -TILE_RADIUS; dx <= TILE_RADIUS; dx++) {
-      for (let dy = -TILE_RADIUS; dy <= TILE_RADIUS; dy++) {
-        const ty = grid.y + dy
-        if (ty < 0 || ty >= scale) continue
-        // Wrap across the antimeridian.
-        const tx = (((grid.x + dx) % scale) + scale) % scale
-        tiles.push({ tx, ty, dx, dy })
-      }
-    }
-  }
-
-  return (
-    <group ref={groupRef}>
-      {tiles.map((t) => (
-        <MapTile
-          key={`${z}-${t.tx}-${t.ty}`}
-          tx={t.tx} ty={t.ty} z={z}
-          dx={t.dx} dy={t.dy}
-          size={grid.size}
-          renderOrder={renderOrder}
-        />
-      ))}
-    </group>
-  )
-}
-
-// A detailed layer under the aircraft plus a coarse layer that reaches the horizon, with
-// zoom levels chosen from how far the ground must be visible at the current height.
-function SlippyMap({ simRef, origin }) {
-  const groupRef = useRef()
-  const [farZoom, setFarZoom] = useState(MAX_ZOOM)
-  const nearZoom = Math.min(MAX_ZOOM, farZoom + NEAR_LAYER_ZOOM_STEPS)
-
-  useFrame(() => {
+  useFrame(({ camera, gl: renderer }) => {
     const pose = readPose(simRef, origin)
     // The world turns under the aircraft, which always points down -Z.
     groupRef.current.rotation.z = pose.heading * DEG
-    // Fog is measured along the view axis, so cover extra to keep the haze edge off-screen.
-    const reach = fogFarAt(pose.height) * 1.3 + CAMERA_MARGIN
-    const next = coverageZoom(farZoom, reach, pose.lat)
-    if (next !== farZoom) setFarZoom(next)
+    groundRef.current?.update({
+      position: pose,
+      // Fog is measured along the view axis, so cover extra to keep the haze edge off-screen.
+      reach: fogFarAt(pose.height) * 1.3 + CAMERA_MARGIN,
+      camera,
+      viewportHeight: renderer.domElement.height,
+    })
   })
 
-  return (
-    <group ref={groupRef} rotation={[-Math.PI / 2, 0, 0]}>
-      {farZoom !== nearZoom && (
-        <TileLayer key={farZoom} z={farZoom} simRef={simRef} origin={origin} renderOrder={-2} />
-      )}
-      <TileLayer key={nearZoom} z={nearZoom} simRef={simRef} origin={origin} renderOrder={-1} />
-    </group>
-  )
+  return <group ref={groupRef} rotation={[-Math.PI / 2, 0, 0]} />
 }
 
 /** Drops the ground away as the aircraft climbs, and opens up the haze and far plane with it. */
@@ -309,7 +179,7 @@ export const AircraftScene = memo(function AircraftScene({
         <Aircraft controls={controls} simRef={simRef} />
         <Ground simRef={simRef} origin={origin}>
           <ContactShadows position={[0, 0.02, 0]} opacity={0.65} scale={16} blur={2.2} far={6} resolution={1024} />
-          <SlippyMap simRef={simRef} origin={origin} />
+          <SatelliteMap simRef={simRef} origin={origin} />
         </Ground>
       </Suspense>
 

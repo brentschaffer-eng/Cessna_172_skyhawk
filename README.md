@@ -58,6 +58,7 @@ src/
     controls/          Throttle quadrant
   data/airports.js     Airports and runways the simulator can start from
   hooks/useSimulation.js  Runs the simulation each frame, outside React rendering
+  map/                 Satellite ground: picks, downloads and draws imagery tiles by distance
   sim/flightModel.js   Simplified flight dynamics (pure functions)
   state/               Autopilot reducer (pure; the runway in use is part of the state)
 ```
