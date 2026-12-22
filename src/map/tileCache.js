@@ -1,9 +1,14 @@
 import { LinearFilter, LinearMipmapLinearFilter, SRGBColorSpace, Texture } from 'three'
 import { tileKey } from './tileMath.js'
 
+const IMAGERY_URL = 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer'
 /** `blankTile=false` asks for a 404 where there is no imagery, not a "Map data not available" picture. */
-const tileUrl = ({ z, x, y }) =>
-  `https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/${z}/${y}/${x}?blankTile=false`
+const tileUrl = ({ z, x, y }) => `${IMAGERY_URL}/tile/${z}/${y}/${x}?blankTile=false`
+
+// Imagery exists everywhere at least this fine. Beyond it, ask which tiles exist before loading
+// them: the server's 404s lack CORS headers, so they can't be told apart from a lost connection.
+const ALWAYS_AVAILABLE_ZOOM = 16
+const BLOCK = 8
 
 const MAX_REQUESTS = 16
 // About 350 KB of video memory each, with mipmaps.
@@ -17,6 +22,8 @@ export class TileCache {
     this.anisotropy = anisotropy
     /** key → { status: 'loading' | 'ready' | 'failed' | 'missing', texture, lastUsed, ... } */
     this.entries = new Map()
+    /** Which tiles exist, in BLOCK × BLOCK squares: key → array of 0/1 by row, or null while asking. */
+    this.availability = new Map()
     this.loading = 0
     this.clock = 0
   }
@@ -51,9 +58,38 @@ export class TileCache {
     }
     for (const { tile, key, entry } of wanted) {
       if (this.loading >= MAX_REQUESTS) break
-      if (!entry || (entry.status === 'failed' && now >= entry.retryAt)) this.load(tile, key, entry?.attempts ?? 0)
+      if (entry && !(entry.status === 'failed' && now >= entry.retryAt)) continue
+      const exists = this.exists(tile)
+      if (exists) this.load(tile, key, entry?.attempts ?? 0)
+      else if (exists === false) this.entries.set(key, { status: 'missing', texture: null, lastUsed: this.clock })
     }
     this.evict()
+  }
+
+  /** True or false once known; undefined while the server is being asked. */
+  exists({ z, x, y }) {
+    if (z <= ALWAYS_AVAILABLE_ZOOM) return true
+    const left = x - (x % BLOCK)
+    const top = y - (y % BLOCK)
+    const key = tileKey(z, left, top)
+    const block = this.availability.get(key)
+    if (block) return block[(y - top) * BLOCK + (x - left)] === 1
+    if (block === undefined) this.askAvailability(key, z, left, top)
+    return undefined
+  }
+
+  async askAvailability(key, z, left, top) {
+    this.availability.set(key, null)
+    let block
+    try {
+      const response = await fetch(`${IMAGERY_URL}/tilemap/${z}/${top}/${left}/${BLOCK}/${BLOCK}`)
+      if (!response.ok) throw new Error(`HTTP ${response.status}`)
+      block = (await response.json()).data
+      if (block?.length !== BLOCK * BLOCK) throw new Error('unexpected reply')
+    } catch {
+      block = new Array(BLOCK * BLOCK).fill(1) // Can't tell, so just try the tiles.
+    }
+    this.availability.set(key, block)
   }
 
   async load(tile, key, attempts) {
@@ -113,7 +149,7 @@ export class TileCache {
 
   dispose() {
     for (const entry of this.entries.values()) {
-      entry.abort.abort()
+      entry.abort?.abort()
       release(entry)
     }
     this.entries.clear()
