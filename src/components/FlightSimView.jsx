@@ -4,8 +4,11 @@ import { Pfd } from './avionics/g1000/Pfd.jsx'
 import { GfcBezel } from './avionics/GfcBezel.jsx'
 import { ThrottleQuadrant } from './controls/ThrottleQuadrant.jsx'
 import { SimMessage } from './SimMessage.jsx'
+import { WeatherPill } from './WeatherPill.jsx'
 import { AIRPORTS, AIRPORT_GROUPS, DEFAULT_AIRPORT } from '../data/airports.js'
+import { usePersistedFlag } from '../hooks/usePersistedFlag.js'
 import { useSimulation } from '../hooks/useSimulation.js'
+import { useWeather } from '../hooks/useWeather.js'
 
 // Three.js is most of the bundle; load it after the instruments are on screen.
 const AircraftScene = lazy(() =>
@@ -20,6 +23,7 @@ const OVERLAY_PILL =
 /** Space the throttle console occupies at the 3D view's right edge (its width plus margin). */
 const THROTTLE_CONSOLE_PX = 168
 const THROTTLE_VISIBLE_KEY = 'c172.throttleVisible'
+const LIVE_WEATHER_KEY = 'c172.liveWeather'
 
 /** Roll a little past the threshold so the aircraft sits on pavement, not on the runway end. */
 const LINEUP_OFFSET_NM = 0.02
@@ -137,21 +141,9 @@ export function FlightSimView() {
   const [flapsDown, setFlapsDown] = useState(false)
   const [airport, setAirport] = useState(DEFAULT_AIRPORT)
   const [showMap, setShowMap] = useState(false)
-  const [showThrottle, setShowThrottle] = useState(() => {
-    try {
-      return localStorage.getItem(THROTTLE_VISIBLE_KEY) !== 'false'
-    } catch {
-      return true
-    }
-  })
-
-  useEffect(() => {
-    try {
-      localStorage.setItem(THROTTLE_VISIBLE_KEY, String(showThrottle))
-    } catch {
-      // Storage can be unavailable (private mode); the choice then lasts only for this visit.
-    }
-  }, [showThrottle])
+  const [showThrottle, setShowThrottle] = usePersistedFlag(THROTTLE_VISIBLE_KEY, true)
+  const [liveWeather, setLiveWeather] = usePersistedFlag(LIVE_WEATHER_KEY, true)
+  const { status: weatherStatus, weather } = useWeather(airport, liveWeather)
 
   useEffect(() => {
     inputsRef.current = { ...inputsRef.current, flapsDown }
@@ -249,6 +241,15 @@ export function FlightSimView() {
           <div className="relative min-h-[520px] w-full overflow-hidden rounded-xl border border-[var(--color-panel-edge)] bg-[#6ba3ff] lg:h-full lg:min-h-0">
             {/* Overlays: the 3D view stays the centrepiece; controls float over its edges. */}
             <div className="pointer-events-none absolute inset-3 z-20 flex items-start gap-3">
+              {/* On narrower views it drops below the buttons, clear of the throttle console. */}
+              <div className="absolute top-11 left-0 flex min-w-0 xl:static" style={{ maxWidth: `calc(100% - ${THROTTLE_CONSOLE_PX}px)` }}>
+                <WeatherPill
+                  status={weatherStatus}
+                  weather={weather}
+                  onToggle={() => setLiveWeather(!liveWeather)}
+                  className={`${OVERLAY_PILL} h-auto min-h-9 min-w-0 rounded-2xl! py-1.5`}
+                />
+              </div>
               <button type="button" onClick={resetFlight} className={`${OVERLAY_PILL} ml-auto`} title="Put the aircraft back on the runway">
                 Reset
               </button>
@@ -337,6 +338,12 @@ export function FlightSimView() {
                 Imagery ©{' '}
                 <a className="pointer-events-auto underline" href="https://www.esri.com/" target="_blank" rel="noreferrer">Esri</a>
                 , Maxar, Earthstar Geographics, and the GIS User Community
+                {weather && (
+                  <>
+                    {' '}· Weather:{' '}
+                    <a className="pointer-events-auto underline" href="https://weather.gc.ca/" target="_blank" rel="noreferrer">Environment and Climate Change Canada</a>
+                  </>
+                )}
               </p>
             </div>
 
@@ -346,6 +353,7 @@ export function FlightSimView() {
                 simRef={simRef}
                 originLat={airport.lat}
                 originLon={airport.lon}
+                weather={weather}
                 viewInsetRight={showThrottle ? THROTTLE_CONSOLE_PX : 0}
               />
             </Suspense>

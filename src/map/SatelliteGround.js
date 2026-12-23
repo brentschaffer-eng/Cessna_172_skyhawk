@@ -1,4 +1,4 @@
-import { Box3, Frustum, Group, Matrix4, Mesh, MeshBasicMaterial, PlaneGeometry, Vector3 } from 'three'
+import { Box3, Color, Frustum, Group, Matrix4, Mesh, MeshBasicMaterial, PlaneGeometry, Vector3 } from 'three'
 import { TileCache } from './tileCache.js'
 import { selectTiles, tileKey, toWorld, worldWidthNm } from './tileMath.js'
 
@@ -23,6 +23,8 @@ export class SatelliteGround {
     this.spares = []
     this.anchor = null
     this.lastSelect = -Infinity
+    /** Shared by every tile's material. */
+    this.tint = new Color(1, 1, 1)
 
     this.object = new Group()
     /** Holds the tiles, laid out around `anchor` and slid under the aircraft as one. */
@@ -36,8 +38,11 @@ export class SatelliteGround {
    * @param {{ lat: number, lon: number }} position the aircraft's
    * @param {number} reach how far the ground must extend, in scene units
    * @param {number} viewportHeight in device pixels
+   * @param {number} brightness 1 in sunshine, less under cloud
    */
-  update({ position, reach, camera, viewportHeight }) {
+  update({ position, reach, camera, viewportHeight, brightness = 1 }) {
+    this.tint.setScalar(brightness)
+    this.backdrop.material.color.set(UNLOADED_COLOR).multiplyScalar(brightness)
     const here = toWorld(position.lat, position.lon)
     const width = worldWidthNm(position.lat) * this.unitsPerNm
     if (!this.anchor) this.anchor = { ...here, width }
@@ -115,10 +120,12 @@ export class SatelliteGround {
   }
 
   addMesh(key, z, x, y) {
-    const mesh =
-      this.spares.pop() ??
+    let mesh = this.spares.pop()
+    if (!mesh) {
       // All tiles share one plane; draw order, not depth, puts finer ones on top.
-      new Mesh(this.geometry, new MeshBasicMaterial({ map: this.cache.texture(wrappedKey(z, x, y)), toneMapped: false, depthWrite: false }))
+      mesh = new Mesh(this.geometry, new MeshBasicMaterial({ map: this.cache.texture(wrappedKey(z, x, y)), toneMapped: false, depthWrite: false }))
+      mesh.material.color = this.tint
+    }
     const { cx, cy, size } = this.placement(z, x, y)
     mesh.position.set(cx, cy, 0)
     mesh.scale.set(size, size, 1)

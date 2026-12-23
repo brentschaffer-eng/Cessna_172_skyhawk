@@ -1,45 +1,19 @@
-import { Suspense, memo, useEffect, useLayoutEffect, useMemo, useRef } from 'react'
+import { Suspense, memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { Canvas, useFrame, useThree } from '@react-three/fiber'
-import { ContactShadows, Environment, Lightformer, OrbitControls } from '@react-three/drei'
+import { ContactShadows, Environment, Lightformer, OrbitControls, PerformanceMonitor } from '@react-three/drei'
 import { Aircraft } from './Aircraft.jsx'
+import { Atmosphere } from './Atmosphere.jsx'
 import { SatelliteGround } from '../../map/SatelliteGround.js'
+import { AIRCRAFT_GROUND_Y, DEG, UNITS_PER_NM, fogFarAt, readPose } from './pose.js'
 
-const SKY_COLOR = '#6ba3ff'
-const UNITS_PER_NM = 400
-// Wheel contact height: the model's tyres touch y = -1.25, and Aircraft lifts it by 0.35.
-const AIRCRAFT_GROUND_Y = -0.9
 // Extra distance for the orbit camera, which can sit up to 50 units from the aircraft.
 const CAMERA_MARGIN = 50
+const MAX_PIXEL_RATIO = 2
 // Calgary, used when no airport position is passed in.
 const DEFAULT_ORIGIN = { lat: 51.1215, lon: -114.0076 }
 
-const DEG = Math.PI / 180
-
-/**
- * Where the aircraft is right now, for the frame loop. Reads the live simulation state from
- * `simRef` (no React render involved); without one, the aircraft is parked at the origin.
- */
-function readPose(simRef, origin) {
-  const s = simRef?.current
-  if (!s) return { height: 0, heading: 0, pitch: 0, bank: 0, lat: origin.lat, lon: origin.lon }
-  return {
-    // Scene units above the field: 10 ft of altitude per unit.
-    height: Math.max(0, s.altitude - s.runway.elevation) / 10,
-    heading: s.heading,
-    pitch: s.pitch,
-    bank: s.bank,
-    lat: origin.lat + s.y / 60,
-    lon: origin.lon + s.x / (60 * Math.cos(origin.lat * DEG)),
-  }
-}
-
-// Visibility grows with height so the ground stays in view all the way to the horizon. On the
-// runway it is about 1.5 nm, enough to see the far end through light haze.
-const fogNearAt = (height) => 80 + 6 * height
-const fogFarAt = (height) => 600 + 20 * height
-
 /** Satellite imagery under the aircraft, kept sharp for wherever the camera is looking from. */
-function SatelliteMap({ simRef, origin }) {
+function SatelliteMap({ simRef, origin, daylightRef }) {
   const groupRef = useRef()
   const groundRef = useRef(null)
   const gl = useThree((state) => state.gl)
@@ -69,30 +43,19 @@ function SatelliteMap({ simRef, origin }) {
       reach: fogFarAt(pose.height) * 1.3 + CAMERA_MARGIN,
       camera,
       viewportHeight: renderer.domElement.height,
+      brightness: daylightRef.current,
     })
   })
 
   return <group ref={groupRef} rotation={[-Math.PI / 2, 0, 0]} />
 }
 
-/** Drops the ground away as the aircraft climbs, and opens up the haze and far plane with it. */
+/** Drops the ground away as the aircraft climbs. */
 function Ground({ simRef, origin, children }) {
   const groupRef = useRef()
 
-  useFrame(({ camera, scene }) => {
-    const { height } = readPose(simRef, origin)
-    groupRef.current.position.y = AIRCRAFT_GROUND_Y - height
-
-    const fogFar = fogFarAt(height)
-    if (scene.fog) {
-      scene.fog.near = fogNearAt(height)
-      scene.fog.far = fogFar
-    }
-    const cameraFar = fogFar * 1.5 + 1000
-    if (camera.far !== cameraFar) {
-      camera.far = cameraFar
-      camera.updateProjectionMatrix()
-    }
+  useFrame(() => {
+    groupRef.current.position.y = AIRCRAFT_GROUND_Y - readPose(simRef, origin).height
   })
 
   return <group ref={groupRef} position={[0, AIRCRAFT_GROUND_Y, 0]}>{children}</group>
@@ -127,43 +90,32 @@ function ViewInset({ right }) {
  * The 3D view. In the simulator, pass `simRef` (the live simulation state) and the airport's
  * position as `originLat` / `originLon`: attitude, height and ground position are then read
  * from the ref every frame, so flying never re-renders this component. It is memoised for
- * that reason; keep its props stable.
+ * that reason; keep its props stable. `weather` comes from `useWeather`; null is a clear day.
  */
 export const AircraftScene = memo(function AircraftScene({
   controls,
   simRef,
   originLat = DEFAULT_ORIGIN.lat,
   originLon = DEFAULT_ORIGIN.lon,
+  weather = null,
   viewInsetRight = 0,
 }) {
   const origin = useMemo(() => ({ lat: originLat, lon: originLon }), [originLat, originLon])
+  const daylightRef = useRef(1)
+  // 1 draws at the screen's own resolution; lower when the graphics card cannot keep up with it.
+  const [detail, setDetail] = useState(1)
+  const screenRatio = Math.min(window.devicePixelRatio, MAX_PIXEL_RATIO)
 
   return (
     <Canvas
       shadows
-      dpr={[1, 2]}
+      dpr={screenRatio > 1 ? 1 + detail * (screenRatio - 1) : 1}
       camera={{ position: [8.5, 4.2, 9.5], fov: 42 }}
     >
-      <color attach="background" args={[SKY_COLOR]} />
-      <fog attach="fog" args={[SKY_COLOR, fogNearAt(0), fogFarAt(0)]} />
+      <PerformanceMonitor factor={1} step={0.25} flipflops={3} onChange={({ factor }) => setDetail(factor)} />
       <ViewInset right={viewInsetRight} />
 
-      <hemisphereLight args={['#dfeaff', '#5a5040', 0.45]} />
-      <directionalLight
-        position={[7, 11, 6]}
-        intensity={2.6}
-        castShadow
-        shadow-mapSize={[2048, 2048]}
-        shadow-bias={-0.0002}
-        shadow-normalBias={0.02}
-        shadow-camera-left={-8}
-        shadow-camera-right={8}
-        shadow-camera-top={8}
-        shadow-camera-bottom={-8}
-        shadow-camera-near={0.5}
-        shadow-camera-far={40}
-      />
-      <directionalLight position={[-8, 3, -7]} intensity={0.5} color="#9cbcff" />
+      <Atmosphere simRef={simRef} origin={origin} weather={weather} daylightRef={daylightRef} />
 
       {/* Studio-style reflections for the glossy paint, glass and metal; generated locally, no HDR download. */}
       <Environment resolution={256} frames={1}>
@@ -179,7 +131,7 @@ export const AircraftScene = memo(function AircraftScene({
         <Aircraft controls={controls} simRef={simRef} />
         <Ground simRef={simRef} origin={origin}>
           <ContactShadows position={[0, 0.02, 0]} opacity={0.65} scale={16} blur={2.2} far={6} resolution={1024} />
-          <SatelliteMap simRef={simRef} origin={origin} />
+          <SatelliteMap simRef={simRef} origin={origin} daylightRef={daylightRef} />
         </Ground>
       </Suspense>
 
