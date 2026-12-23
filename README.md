@@ -11,10 +11,11 @@ Live at **https://beesone.ca/plane/**
 - **Flight simulator** – a 3D Cessna 172 flown from the longest runway at 29 Canadian airports, covering every provincial and territorial capital and the major cities, each with satellite ground imagery. The list lives in `src/data/airports.js`.
 - **Garmin G1000 PFD** – attitude indicator, airspeed/altitude tapes, HSI, and AFCS status box.
 - **GFC 700 autopilot** – mode controller bezel with heading bug, altitude preselect, and target vertical speed.
+- **Live weather** – the current Environment Canada report for the airport sets the cloud cover, rain or snow, haze and daylight, with 3D clouds you can climb through. It refreshes every 10 minutes; press the weather button over the 3D view to turn it off. Cloud heights are estimated from forecast-model humidity and visibility from the reported conditions, since the public reports include neither. Wind moves the clouds but does not push the aircraft.
 - **Manual controls** – throttle, flaps, arrow-key yoke (when the autopilot is off), and an airport map.
 - **Takeoff** – the wheels stay on the runway below Vr, 55 KIAS (C172S POH). With the flaps up, pull back (Down arrow) to rotate. With the flaps down and hands off, the aircraft rotates itself at Vr and the autopilot engages in the climb; touching the yoke keys or disconnecting the autopilot hands the flight back to you.
 
-Ground imagery is streamed from Esri World Imagery, and the map from OpenStreetMap; both need an internet connection. Runway positions come from [OurAirports](https://ourairports.com/data/) (public domain) and [OpenStreetMap](https://www.openstreetmap.org/copyright) (© OpenStreetMap contributors, ODbL).
+Ground imagery is streamed from Esri World Imagery, and the map from OpenStreetMap; both need an internet connection. Weather comes from Environment and Climate Change Canada through [MSC GeoMet](https://eccc-msc.github.io/open-data/msc-geomet/readme_en), which needs no key. Runway positions come from [OurAirports](https://ourairports.com/data/) (public domain) and [OpenStreetMap](https://www.openstreetmap.org/copyright) (© OpenStreetMap contributors, ODbL).
 
 ## Getting started
 
@@ -59,6 +60,7 @@ src/
   data/airports.js     Airports and runways the simulator can start from
   hooks/useSimulation.js  Runs the simulation each frame, outside React rendering
   map/                 Satellite ground: picks, downloads and draws imagery tiles by distance
+  weather/             Live weather: download, cloud heights, and the clouds, rain and snow in the 3D view
   sim/flightModel.js   Simplified flight dynamics (pure functions)
   state/               Autopilot reducer (pure; the runway in use is part of the state)
 ```
